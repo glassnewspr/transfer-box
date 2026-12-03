@@ -382,12 +382,14 @@ def main() -> int:
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
 def _switch_pose_with_cover(engine, mux=None):
     """Start a gesture cover before the existing pose switch sequence."""
     if mux is not None:
         mux.trigger()
     return engine.switch()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
 
 
