@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -23,6 +24,8 @@ from livebiz.scheduler import Scheduler
 from livebiz.script_loop import ScriptLoop, load_script
 from livebiz.simulator import SimulatorSource
 from livebiz.tts_pipeline import TTSPipeline
+
+log = logging.getLogger("live_runner")
 
 
 class FakeStreamSDK:
@@ -177,13 +180,18 @@ def _run_real_local(path: Path, script_path: str | None, danmaku: str = "simulat
     def say(text: str, interrupt: bool = False, type_: str = "echo") -> bool:
         nonlocal utterances
         pcm = tts.synthesize(text).pcm
+        cover_started = False
+        if isinstance(engine, PoseRotateEngine) and (utterances + 1) % engine.every_n_utterances == 0:
+            cover_started = bool(mux is not None and mux.trigger())
+            engine.switch()
+        if cover_started:
+            _wait_for_gesture_audio(mux)
         ok = engine.enqueue(pcm)
         if ok:
             audio_sink.write_audio(pcm)
             utterances += 1
-            if isinstance(engine, PoseRotateEngine) and utterances % engine.every_n_utterances == 0:
+            if isinstance(engine, PoseRotateEngine):
                 engine.utterances = utterances
-                _switch_pose_with_cover(engine, mux)
         return ok
     engine.say = say
 
@@ -387,6 +395,27 @@ def _switch_pose_with_cover(engine, mux=None):
     if mux is not None:
         mux.trigger()
     return engine.switch()
+
+
+def _wait_for_gesture_audio(mux, poll_s: float = 0.01) -> bool:
+    """Wait for a cover clip and its fade-out before allowing speech audio."""
+    timeout_s = max(0.0, float(mux.audio_wait_timeout_s()))
+    started = time.monotonic()
+    deadline = started + timeout_s
+    while mux.is_playing():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            waited_ms = round((time.monotonic() - started) * 1000)
+            log.warning("gesture audio wait timeout waited_ms=%d limit_ms=%d", waited_ms,
+                        round(timeout_s * 1000))
+            timeout = getattr(mux, "timeout", None)
+            if timeout is not None:
+                timeout()
+            return False
+        time.sleep(min(poll_s, remaining))
+    waited_ms = round((time.monotonic() - started) * 1000)
+    log.info("gesture audio wait complete waited_ms=%d", waited_ms)
+    return True
 
 
 if __name__ == "__main__":
