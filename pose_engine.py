@@ -120,7 +120,6 @@ class PoseRotateEngine:
         with self._lock:
             self._active = nxt
             self._sink.select(nxt)
-            self._warm.discard(nxt)
         print("pose switch flipped ref=%s utterances=%d" %
               (new_ref, self.utterances), file=sys.stderr, flush=True)
         standby = self._engines[nxt]
