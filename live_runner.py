@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import os
+import logging
 import time
 from pathlib import Path
 
 import numpy as np
 
 from livebiz import config as config_mod
+from livebiz.logsetup import setup as setup_log
 from livebiz.brain import Brain
 from livebiz.ditto_engine import DittoEngine, FileSink
 from livebiz.pose_engine import PoseRotateEngine
@@ -25,7 +26,7 @@ from livebiz.script_loop import ScriptLoop, load_script
 from livebiz.simulator import SimulatorSource
 from livebiz.tts_pipeline import TTSPipeline
 
-log = logging.getLogger("live_runner")
+log = logging.getLogger("livebiz.live_runner")
 
 
 class FakeStreamSDK:
@@ -350,6 +351,8 @@ def _run_fake(path: Path, preset: dict, script_path: str | None, stream: bool = 
 
 def main() -> int:
     args = parse_args()
+    # Configure the livebiz stderr sink before any real-local/stream work starts.
+    setup_log("INFO")
     if args.danmaku is None:
         args.danmaku = "simulator"
     global _source_override
