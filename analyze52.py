@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """pose52 seam measurement, run ON the 4090 (ditto env python).
-Reads /root/live_pose52.log + /root/hls_pose52/*.ts, decodes at low res,
-finds frozen (HOLD/bridge) runs and measures the diff across each seam
-boundary, plus audio RMS inside every clip window.
-Usage: python analyze52.py /root/live_pose52.log /root/hls_pose52 /root/pose52_measure.txt
+Reads /root/live_pose52.log + snapshot segment dirs (HLS dir is a sliding
+window and only keeps the last few segments), decodes at low res, finds
+frozen (HOLD/bridge) runs and measures the diff across each seam boundary,
+plus audio RMS inside every clip window.
+Usage: python analyze52.py LOG OUT SNAPDIR [SNAPDIR ...]
 """
 import glob
 import json
@@ -26,42 +27,60 @@ W, H = 176, 312  # downscaled gray frames
 
 def parse_log(path):
     plays = []  # (wall_ts, clip, frames)
-    switches = []
+    switches = 0
     pat_play = re.compile(
-        r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}).*gesture playback start "
-        r"clip=(\S+) variant=(\S+) seam_mode=(\S+) frames=(\d+)"
+        r"gesture playback start clip=(\S+) variant=(\S+) seam_mode=(\S+) frames=(\d+)"
     )
-    pat_sw = re.compile(
-        r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}).*pose switch done ref=(\S+)"
-    )
+    pat_ts = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})")
     with open(path, errors="replace") as f:
         for line in f:
+            if "pose switch done" in line:
+                switches += 1
             m = pat_play.search(line)
             if m:
-                plays.append((m.group(1), m.group(2), int(m.group(5))))
-                continue
-            m = pat_sw.search(line)
-            if m:
-                switches.append((m.group(1), m.group(2)))
+                ts = pat_ts.match(line)
+                plays.append((ts.group(1) if ts else "?",
+                              m.group(1), int(m.group(4))))
     return plays, switches
 
 
-def list_segments(hls_dir):
-    """All segment files on disk (playlist is a sliding window, only last 5)."""
-    files = sorted(glob.glob(os.path.join(hls_dir, "segment_*.ts")))
-    files.sort(key=lambda p: int(re.search(r"(\d+)\.ts$", p).group(1)))
-    return files
+def list_segments(dirs):
+    """Snapshot segment files, deduped by segment number, in order."""
+    by_num = {}
+    for d in dirs:
+        for p in glob.glob(os.path.join(d, "segment_*.ts")):
+            num = int(re.search(r"(\d+)\.ts$", p).group(1))
+            by_num.setdefault(num, p)
+    return [by_num[n] for n in sorted(by_num)]
+
+
+def decode_segment(path):
+    """Return (frames_gray_downscaled uint8 array [n,H,W], audio float32 @16k)."""
+    cmd_v = [FFMPEG, "-v", "error", "-i", path, "-f", "rawvideo",
+             "-pix_fmt", "gray", "-s", f"{W}x{H}", "-"]
+    p = subprocess.run(cmd_v, capture_output=True)
+    raw = p.stdout
+    n = len(raw) // (W * H)
+    frames = np.frombuffer(raw[: n * W * H], dtype=np.uint8).reshape(n, H, W)
+    cmd_a = [FFMPEG, "-v", "error", "-i", path, "-f", "f32le",
+             "-ac", "1", "-ar", "16000", "-"]
+    p = subprocess.run(cmd_a, capture_output=True)
+    audio = np.frombuffer(p.stdout, dtype=np.float32)
+    return frames, audio
 
 
 def main():
-    log_path, hls_dir, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+    log_path, out_path = sys.argv[1], sys.argv[2]
+    snap_dirs = sys.argv[3:]
     plays, switches = parse_log(log_path)
-    seg_files = list_segments(hls_dir)
-    print(f"plays={len(plays)} switches={len(switches)} segments={len(seg_files)}")
+    seg_files = list_segments(snap_dirs)
+    print(f"plays={len(plays)} switches={switches} segments={len(seg_files)}")
+    for ts, clip, fr in plays:
+        print(f"  play {ts} {clip} frames={fr}")
 
     diffs = []          # mean abs diff between consecutive frames (float)
     audio_rms = []      # per 0.1s bin
-    frame_times = []    # stream time of each frame
+    frame_times = []    # stream time of each frame (relative to first segment)
     t = 0.0
     total_frames = 0
     prev = None
@@ -70,7 +89,6 @@ def main():
         if len(frames) == 0:
             print(f"EMPTY {os.path.basename(path)}")
             continue
-        # audio RMS per 0.1s bin (1600 samples)
         nb = len(audio) // 1600
         for b in range(nb):
             chunk = audio[b * 1600:(b + 1) * 1600]
@@ -99,7 +117,7 @@ def main():
             while j < len(frozen) and frozen[j]:
                 j += 1
             if j - i >= 6:
-                runs.append((i, j - 1))  # diff indices; frames i..j are frozen
+                runs.append((i, j - 1))  # diff indices; frames i..j+1 frozen
             i = j
         else:
             i += 1
@@ -113,7 +131,6 @@ def main():
         d_out = float(diffs[b + 1]) if b + 1 < len(diffs) else None
         t0 = frame_times[a]
         t1 = frame_times[b + 1]
-        # audio RMS inside [t0, t1]
         i0, i1 = int(t0 * 10), int(t1 * 10)
         win = audio_rms[i0:max(i1, i0 + 1)]
         rms_max = max(win) if win else None
@@ -129,7 +146,6 @@ def main():
               f"seam_out={d_out if d_out is None else round(d_out, 2)} "
               f"audio_rms_max={rms_max if rms_max is None else round(rms_max, 5)}")
 
-    # top spikes outside frozen-run boundaries
     order = np.argsort(diffs)[::-1][:15]
     print("top_diffs:")
     for idx in sorted(order):
@@ -137,7 +153,7 @@ def main():
 
     with open(out_path, "w") as f:
         json.dump({
-            "plays": len(plays), "switches": len(switches),
+            "plays": len(plays), "switches": switches,
             "segments": len(seg_files), "total_frames": int(total_frames),
             "stream_s": round(t, 1),
             "diff_max": round(float(diffs.max()), 2),
