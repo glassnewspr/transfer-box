@@ -183,7 +183,9 @@ def _run_real_local(path: Path, script_path: str | None, danmaku: str = "simulat
         pcm = tts.synthesize(text).pcm
         cover_started = False
         if isinstance(engine, PoseRotateEngine) and (utterances + 1) % engine.every_n_utterances == 0:
-            cover_started = bool(mux is not None and mux.trigger())
+            cover_started = bool(mux is not None and mux.trigger(
+                from_ref=engine._refs[engine._active], to_ref=engine._refs[(engine._active + 1) % len(engine._refs)],
+                from_pose="a" if engine._active == 0 else "b", to_pose="b" if engine._active == 0 else "a"))
             engine.switch()
         if cover_started:
             _wait_for_gesture_audio(mux)
@@ -220,7 +222,8 @@ def _run_real_local(path: Path, script_path: str | None, danmaku: str = "simulat
                     if not mux.is_playing():
                         mux.cut()
                 elif not sched.pending and now - last_utterance >= gesture_idle_after and now - last_gesture >= gesture_min_interval:
-                    if mux.trigger():
+                    current_ref = (engine._refs[engine._active] if isinstance(engine, PoseRotateEngine) else None)
+                    if mux.trigger(from_ref=current_ref, to_ref=current_ref):
                         last_gesture = now
             time.sleep(min(0.01, max(0, deadline - time.monotonic())))
     finally:
@@ -396,7 +399,13 @@ def main() -> int:
 def _switch_pose_with_cover(engine, mux=None):
     """Start a gesture cover before the existing pose switch sequence."""
     if mux is not None:
-        mux.trigger()
+        refs = getattr(engine, "_refs", [])
+        active = getattr(engine, "_active", 0)
+        if len(refs) >= 2:
+            mux.trigger(from_ref=refs[active], to_ref=refs[(active + 1) % len(refs)],
+                        from_pose="a" if active == 0 else "b", to_pose="b" if active == 0 else "a")
+        else:
+            mux.trigger()
     return engine.switch()
 
 
