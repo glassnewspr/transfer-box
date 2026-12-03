@@ -183,7 +183,7 @@ def _run_real_local(path: Path, script_path: str | None, danmaku: str = "simulat
             utterances += 1
             if isinstance(engine, PoseRotateEngine) and utterances % engine.every_n_utterances == 0:
                 engine.utterances = utterances
-                engine.switch()
+                _switch_pose_with_cover(engine, mux)
         return ok
     engine.say = say
 
@@ -208,7 +208,8 @@ def _run_real_local(path: Path, script_path: str | None, danmaku: str = "simulat
             if mux:
                 if sched.current is not None:
                     last_utterance = now
-                    mux.cut()
+                    if not mux.is_playing():
+                        mux.cut()
                 elif not sched.pending and now - last_utterance >= gesture_idle_after and now - last_gesture >= gesture_min_interval:
                     if mux.trigger():
                         last_gesture = now
@@ -383,3 +384,10 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+def _switch_pose_with_cover(engine, mux=None):
+    """Start a gesture cover before the existing pose switch sequence."""
+    if mux is not None:
+        mux.trigger()
+    return engine.switch()
+
+
