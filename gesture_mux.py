@@ -194,43 +194,57 @@ class GestureMux:
                     log.info("gesture playback start clip=%s variant=%s seam_mode=%s frames=%d", path, self._variant_path, self.seam_mode, len(self._frames))
             out = arr
             emitted_clip = False
+            emitted_entry_bridge = False
             if self.seam_mode == "identical" and self._playing and self._from_bridge is not None and not self._bridge_emitted:
-                out = self._from_bridge
+                out = self._entry_frame if self._entry_frame is not None else self._from_bridge
+                if self._frames:
+                    self._frames.pop(0)
                 self._bridge_emitted = True
+                self._clip_pos = 1
                 emitted_clip = True
+                emitted_entry_bridge = True
+                self._last_clip = out
+                self._dropped += 1
             elif self.seam_mode == "identical" and self._tail_bridge_pending:
                 out = self._to_bridge if self._to_bridge is not None else arr
                 self._tail_bridge_pending = False
                 emitted_clip = True
                 finish_after_write = True
-            if self._playing:
-                if self._cut_requested:
-                    self._begin_fade_out("cut")
-                elif self._frames:
-                    clip_frame = self._frames.pop(0)
-                    if self.seam_mode == "identical":
-                        if self._clip_pos == 0 and self._from_bridge is not None:
-                            clip_frame = self._from_bridge
-                        elif len(self._frames) == 0 and self._to_bridge is not None:
-                            clip_frame = self._to_bridge
+            if self._playing and not emitted_entry_bridge:
+                if self.seam_mode == "identical" and self._bridge_emitted and self._clip_pos == 0:
+                    out = self._from_bridge
                     self._clip_pos += 1
-                    out = clip_frame
-                    if self.seam_mode != "identical" and self._fade_in_left > 0 and self._entry_frame is not None:
-                        done = self._fade_in_total - self._fade_in_left + 1
-                        alpha = done / self._fade_in_total
-                        out = np.asarray(self._entry_frame * (1.0 - alpha) + clip_frame * alpha,
-                                         dtype=np.uint8)
-                        self._fade_in_left -= 1
                     self._last_clip = out
                     self._dropped += 1
                     emitted_clip = True
-                    if not self._frames:
+                else:
+                    if self._cut_requested:
+                        self._begin_fade_out("cut")
+                    elif self._frames:
+                        clip_frame = self._frames.pop(0)
                         if self.seam_mode == "identical":
-                            self._tail_bridge_pending = self._to_bridge is not None
-                            if not self._tail_bridge_pending:
+                            if self._clip_pos == 0 and self._from_bridge is not None:
+                                clip_frame = self._from_bridge
+                            elif len(self._frames) == 0 and self._to_bridge is not None:
+                                clip_frame = self._to_bridge
+                        self._clip_pos += 1
+                        out = clip_frame
+                        if self.seam_mode != "identical" and self._fade_in_left > 0 and self._entry_frame is not None:
+                            done = self._fade_in_total - self._fade_in_left + 1
+                            alpha = done / self._fade_in_total
+                            out = np.asarray(self._entry_frame * (1.0 - alpha) + clip_frame * alpha,
+                                             dtype=np.uint8)
+                            self._fade_in_left -= 1
+                        self._last_clip = out
+                        self._dropped += 1
+                        emitted_clip = True
+                        if not self._frames:
+                            if self.seam_mode == "identical":
+                                self._tail_bridge_pending = self._to_bridge is not None
+                                if not self._tail_bridge_pending:
+                                    self._begin_fade_out("natural")
+                            else:
                                 self._begin_fade_out("natural")
-                        else:
-                            self._begin_fade_out("natural")
 
             if self.seam_mode != "identical" and not emitted_clip and self._fade_left > 0 and self._last_clip is not None:
                 done = self._fade_total - self._fade_left + 1

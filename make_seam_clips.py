@@ -76,11 +76,9 @@ def build(motion, ref_src, ref_dst, same_src, same_dst):
     """Assemble one variant. motion: (n,h,w,3) frames starting/ending near A."""
     first, last = motion[0], motion[-1]
     out = [ref_src] * HOLD
-    if not same_src:
-        out += blend(ref_src, first, BLEND)
+    out += blend(ref_src, first, BLEND)
     out += [f for f in motion]
-    if not same_dst:
-        out += blend(last, ref_dst, BLEND)
+    out += blend(last, ref_dst, BLEND)
     out += [ref_dst] * HOLD
     return out
 
