@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import sys
 import threading
 
 from .ditto_engine import DittoEngine, FrameSink
@@ -42,6 +43,9 @@ class PoseRotateEngine:
         self._sdk_factory = sdk_factory
         self._tts = tts
         refs = list(pose.get("refs") or []) if self.enabled else [cfg["engine"]["ditto_reference_image_path"]]
+        if self.enabled and len(refs) > 2:
+            log.warning("pose_rotate supports 2 refs; ignoring extras: %s", refs[2:])
+            refs = refs[:2]
         self._refs = refs
         self._engines = {}
         self._active = 0
@@ -50,6 +54,13 @@ class PoseRotateEngine:
         self._warming = set()
         self.utterances = 0
         self._make(0)
+        if self.enabled:
+            self._make(1)
+            warmed = self._engines[0].warmup() and self._engines[1].warmup()
+            if warmed:
+                self._warm.update((0, 1))
+            print("pose both engines warmed refs=%s,%s" % (self._refs[0], self._refs[1]),
+                  file=sys.stderr, flush=True)
 
     def _cfg_for(self, ref):
         out = copy.deepcopy(self._cfg)
@@ -85,12 +96,6 @@ class PoseRotateEngine:
 
     def start_stream(self):
         self._sink.select(self._active)
-        if self.enabled:
-            nxt = (self._active + 1) % len(self._refs)
-            with self._lock:
-                if nxt not in self._warm and nxt not in self._warming:
-                    self._warming.add(nxt)
-                    self._warm_background(nxt)
         if not self._make(self._active).start_stream():
             return False
         return True
@@ -104,28 +109,34 @@ class PoseRotateEngine:
                 log.info("pose switch skipped: standby ref not warmed")
                 return False
         old_engine = self._engines.get(self._active)
+        old_ref = self._refs[self._active % len(self._refs)]
+        new_ref = self._refs[nxt % len(self._refs)]
+        print("pose switch begin old_ref=%s new_ref=%s utterances=%d" %
+              (old_ref, new_ref, self.utterances), file=sys.stderr, flush=True)
         if old_engine is not None:
             old_engine.stop_stream()
-        standby = self._make(nxt)
-        if not standby.warmup():
-            return False
+        print("pose switch stopped old ref=%s utterances=%d" %
+              (old_ref, self.utterances), file=sys.stderr, flush=True)
         with self._lock:
             self._active = nxt
             self._sink.select(nxt)
             self._warm.discard(nxt)
-        old = (nxt - 1) % len(self._refs)
-        refill = (nxt + 1) % len(self._refs)
-        with self._lock:
-            self._warming.add(refill)
-        self._warm_background(refill, old)
+        print("pose switch flipped ref=%s utterances=%d" %
+              (new_ref, self.utterances), file=sys.stderr, flush=True)
+        standby = self._engines[nxt]
         if not standby.start_stream():
-            log.warning("pose switch failed to start ref=%s", self._refs[nxt % len(self._refs)])
+            log.warning("pose switch failed to start ref=%s", new_ref)
             return False
-        log.info("pose switched to ref=%s", self._refs[nxt % len(self._refs)])
+        print("pose switch started new ref=%s utterances=%d" %
+              (new_ref, self.utterances), file=sys.stderr, flush=True)
+        print("pose switch done ref=%s utterances=%d" %
+              (new_ref, self.utterances), file=sys.stderr, flush=True)
         return True
 
     def say(self, *args, **kwargs):
-        ok = self._engines[self._active].say(*args, **kwargs)
+        with self._lock:
+            engine = self._engines[self._active]
+        ok = engine.say(*args, **kwargs)
         if ok:
             self.utterances += 1
         return ok
