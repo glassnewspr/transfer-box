@@ -31,7 +31,7 @@ BLOCKS = [(20, 40), (45, 65), (70, 90), (95, 112), (135, 155), (160, 180),
 
 
 def run(cmd):
-    return subprocess.run(cmd, check=True, capture_output=True)
+    return subprocess.run(cmd, check=True, capture_output=True, text=True)
 
 
 def seg_path(i):
@@ -55,8 +55,13 @@ def decode_block(t0, t1, tag):
             with open(p, "rb") as f:
                 out.write(f.read())
     vraw = "/tmp/m56i_%s.raw" % tag
-    run([FF, "-y", "-v", "error", "-i", cat, "-an", "-fps_mode", "passthrough",
-         "-vf", "scale=%d:%d,format=gray" % (W, H), "-f", "rawvideo", vraw])
+    try:
+        run([FF, "-y", "-v", "error", "-i", cat, "-an",
+             "-vf", "scale=%d:%d,format=gray" % (W, H),
+             "-f", "rawvideo", vraw])
+    except subprocess.CalledProcessError as e:
+        tail = (e.stderr or "").strip().splitlines()[-3:]
+        return None, "video decode failed rc=%d: %s" % (e.returncode, tail)
     a = np.fromfile(vraw, dtype=np.uint8)
     n = a.size // (W * H)
     vid = a[:n * W * H].reshape(n, H, W).astype(np.float32)
@@ -67,9 +72,14 @@ def decode_block(t0, t1, tag):
              "-ar", "16000", "-ac", "1", "-f", "f32le", araw])
         mode = "bandpass1200"
     except subprocess.CalledProcessError:
-        run([FF, "-y", "-v", "error", "-i", cat, "-vn",
-             "-ar", "16000", "-ac", "1", "-f", "f32le", araw])
-        mode = "plain"
+        try:
+            run([FF, "-y", "-v", "error", "-i", cat, "-vn",
+                 "-ar", "16000", "-ac", "1", "-f", "f32le", araw])
+            mode = "plain"
+        except subprocess.CalledProcessError as e:
+            tail = (e.stderr or "").strip().splitlines()[-3:]
+            return None, "audio decode failed rc=%d: %s" % (e.returncode,
+                                                             tail)
     aud = np.fromfile(araw, dtype=np.float32)
     return (vid, aud, mode), None
 
